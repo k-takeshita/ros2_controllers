@@ -1182,12 +1182,12 @@ void JointTrajectoryController::publish_state(
 
     state_publisher_legacy_->unlockAndPublish();
 
-    if (publisher_legacy_->get_subscription_count())
-    {
-      RCLCPP_WARN_THROTTLE(
-        get_node()->get_logger(), *get_node()->get_clock(), 1000,
-        "Subscription to deprecated ~/state topic. Use ~/controller_state instead.");
-    }
+    // if (publisher_legacy_->get_subscription_count())
+    // {
+    //   RCLCPP_WARN_THROTTLE(
+    //     get_node()->get_logger(), *get_node()->get_clock(), 1000,
+    //     "Subscription to deprecated ~/state topic. Use ~/controller_state instead.");
+    // }
   }
 
   if (state_publisher_ && state_publisher_->trylock())
