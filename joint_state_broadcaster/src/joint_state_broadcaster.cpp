@@ -151,18 +151,11 @@ controller_interface::CallbackReturn JointStateBroadcaster::on_configure(
     joint_state_publisher_ = get_node()->create_publisher<sensor_msgs::msg::JointState>(
       topic_name_prefix + "joint_states", rclcpp::SystemDefaultsQoS());
 
-    realtime_joint_state_publisher_ =
-      std::make_shared<realtime_tools::RealtimePublisher<sensor_msgs::msg::JointState>>(
-        joint_state_publisher_);
-
     if (params_.publish_dynamic_joint_states)
     {
       dynamic_joint_state_publisher_ =
         get_node()->create_publisher<control_msgs::msg::DynamicJointState>(
           topic_name_prefix + "dynamic_joint_states", rclcpp::SystemDefaultsQoS());
-      realtime_dynamic_joint_state_publisher_ =
-        std::make_shared<realtime_tools::RealtimePublisher<control_msgs::msg::DynamicJointState>>(
-          dynamic_joint_state_publisher_);
     }
   }
   catch (const std::exception & e)
@@ -188,11 +181,78 @@ controller_interface::CallbackReturn JointStateBroadcaster::on_activate(
     return CallbackReturn::ERROR;
   }
 
-  init_joint_state_msg();
+  // init_joint_state_msg();
+  auto joint_state_msg_init_func = [this](auto & msg)
+  {
+     msg.header.frame_id = params_.frame_id;
+     msg.name = joint_names_;
+     msg.position.resize(joint_names_.size(), kUninitializedValue);
+     msg.velocity.resize(joint_names_.size(), kUninitializedValue);
+     msg.effort.resize(joint_names_.size(), kUninitializedValue);
+ };
+  realtime_joint_state_publisher_ = std::make_shared<tmc_realtime_tools::RealtimePublisher<sensor_msgs::msg::JointState>>(
+    joint_state_publisher_, joint_state_msg_init_func);
+
+  auto get_index_func = [this](const std::vector<hardware_interface::LoanedStateInterface> & state_interfaces,
+                               const std::string & joint_name,
+                               const std::string & interface_name)
+  {
+    auto actual_interface_name = interface_name;
+    if (map_interface_to_joint_state_.count(interface_name) > 0)
+    {
+      actual_interface_name = map_interface_to_joint_state_[interface_name];
+    }
+    for (size_t i = 0; i < state_interfaces.size(); ++i)
+    {
+      if (state_interfaces[i].get_prefix_name() == joint_name &&
+          state_interfaces[i].get_interface_name() == actual_interface_name)
+      {
+        return i;
+      }
+    }
+    return state_interfaces.size();  // not found, return invalid index
+  };
+  for (const auto & joint_name : joint_names_)
+  {
+    joint_position_interface_indices_.push_back(get_index_func(state_interfaces_, joint_name, HW_IF_POSITION));
+    joint_velocity_interface_indices_.push_back(get_index_func(state_interfaces_, joint_name, HW_IF_VELOCITY));
+    joint_effort_interface_indices_.push_back(get_index_func(state_interfaces_, joint_name, HW_IF_EFFORT));
+  }
 
   if (params_.publish_dynamic_joint_states)
   {
-    init_dynamic_joint_state_msg();
+    // init_dynamic_joint_state_msg();
+    auto dynamic_joint_state_msg_init_func = [this](auto & msg)
+    {
+      msg.header.frame_id = params_.frame_id;
+      msg.joint_names.clear();
+      msg.interface_values.clear();
+      for (const auto & name_ifv : name_if_value_mapping_)
+      {
+        const auto & name = name_ifv.first;
+        const auto & interfaces_and_values = name_ifv.second;
+        msg.joint_names.push_back(name);
+        control_msgs::msg::InterfaceValue if_value;
+        for (const auto & interface_and_value : interfaces_and_values)
+        {
+          if_value.interface_names.emplace_back(interface_and_value.first);
+          if_value.values.emplace_back(kUninitializedValue);
+        }
+        msg.interface_values.emplace_back(if_value);
+       }
+    };
+    realtime_dynamic_joint_state_publisher_ =
+      std::make_shared<tmc_realtime_tools::RealtimePublisher<control_msgs::msg::DynamicJointState>>(
+        dynamic_joint_state_publisher_, dynamic_joint_state_msg_init_func);
+  }
+  for (const auto & name_ifv : name_if_value_mapping_)
+  {
+    std::vector<size_t> interface_indices;
+    for (const auto & interface_and_value : name_ifv.second)
+    {
+      interface_indices.push_back(get_index_func(state_interfaces_, name_ifv.first, interface_and_value.first));
+    }
+    dynamic_joint_state_interface_indices_.push_back(interface_indices);
   }
 
   if (
@@ -292,39 +352,39 @@ bool JointStateBroadcaster::init_joint_data()
 
 void JointStateBroadcaster::init_joint_state_msg()
 {
-  const size_t num_joints = joint_names_.size();
+  // const size_t num_joints = joint_names_.size();
 
-  /// @note joint_state_msg publishes position, velocity and effort for all joints,
-  /// with at least one of these interfaces, the rest are omitted from this message
+  // /// @note joint_state_msg publishes position, velocity and effort for all joints,
+  // /// with at least one of these interfaces, the rest are omitted from this message
 
-  // default initialization for joint state message
-  auto & joint_state_msg = realtime_joint_state_publisher_->msg_;
-  joint_state_msg.header.frame_id = params_.frame_id;
-  joint_state_msg.name = joint_names_;
-  joint_state_msg.position.resize(num_joints, kUninitializedValue);
-  joint_state_msg.velocity.resize(num_joints, kUninitializedValue);
-  joint_state_msg.effort.resize(num_joints, kUninitializedValue);
+  // // default initialization for joint state message
+  // auto & joint_state_msg = realtime_joint_state_publisher_->msg_;
+  // joint_state_msg.header.frame_id = params_.frame_id;
+  // joint_state_msg.name = joint_names_;
+  // joint_state_msg.position.resize(num_joints, kUninitializedValue);
+  // joint_state_msg.velocity.resize(num_joints, kUninitializedValue);
+  // joint_state_msg.effort.resize(num_joints, kUninitializedValue);
 }
 
 void JointStateBroadcaster::init_dynamic_joint_state_msg()
 {
-  auto & dynamic_joint_state_msg = realtime_dynamic_joint_state_publisher_->msg_;
-  dynamic_joint_state_msg.header.frame_id = params_.frame_id;
-  dynamic_joint_state_msg.joint_names.clear();
-  dynamic_joint_state_msg.interface_values.clear();
-  for (const auto & name_ifv : name_if_value_mapping_)
-  {
-    const auto & name = name_ifv.first;
-    const auto & interfaces_and_values = name_ifv.second;
-    dynamic_joint_state_msg.joint_names.push_back(name);
-    control_msgs::msg::InterfaceValue if_value;
-    for (const auto & interface_and_value : interfaces_and_values)
-    {
-      if_value.interface_names.emplace_back(interface_and_value.first);
-      if_value.values.emplace_back(kUninitializedValue);
-    }
-    dynamic_joint_state_msg.interface_values.emplace_back(if_value);
-  }
+  // auto & dynamic_joint_state_msg = realtime_dynamic_joint_state_publisher_->msg_;
+  // dynamic_joint_state_msg.header.frame_id = params_.frame_id;
+  // dynamic_joint_state_msg.joint_names.clear();
+  // dynamic_joint_state_msg.interface_values.clear();
+  // for (const auto & name_ifv : name_if_value_mapping_)
+  // {
+  //   const auto & name = name_ifv.first;
+  //   const auto & interfaces_and_values = name_ifv.second;
+  //   dynamic_joint_state_msg.joint_names.push_back(name);
+  //   control_msgs::msg::InterfaceValue if_value;
+  //   for (const auto & interface_and_value : interfaces_and_values)
+  //   {
+  //     if_value.interface_names.emplace_back(interface_and_value.first);
+  //     if_value.values.emplace_back(kUninitializedValue);
+  //   }
+  //   dynamic_joint_state_msg.interface_values.emplace_back(if_value);
+  // }
 }
 
 bool JointStateBroadcaster::use_all_available_interfaces() const
@@ -351,55 +411,78 @@ double get_value(
 controller_interface::return_type JointStateBroadcaster::update(
   const rclcpp::Time & time, const rclcpp::Duration & /*period*/)
 {
-  for (const auto & state_interface : state_interfaces_)
-  {
-    std::string interface_name = state_interface.get_interface_name();
-    if (map_interface_to_joint_state_.count(interface_name) > 0)
-    {
-      interface_name = map_interface_to_joint_state_[interface_name];
-    }
-    name_if_value_mapping_[state_interface.get_prefix_name()][interface_name] =
-      state_interface.get_value();
-    RCLCPP_DEBUG(
-      get_node()->get_logger(), "%s: %f\n", state_interface.get_name().c_str(),
-      state_interface.get_value());
-  }
+  // for (const auto & state_interface : state_interfaces_)
+  // {
+  //   std::string interface_name = state_interface.get_interface_name();
+  //   if (map_interface_to_joint_state_.count(interface_name) > 0)
+  //   {
+  //     interface_name = map_interface_to_joint_state_[interface_name];
+  //   }
+  //   name_if_value_mapping_[state_interface.get_prefix_name()][interface_name] =
+  //     state_interface.get_value();
+  //   RCLCPP_DEBUG(
+  //     get_node()->get_logger(), "%s: %f\n", state_interface.get_name().c_str(),
+  //     state_interface.get_value());
+  // }
 
-  if (realtime_joint_state_publisher_ && realtime_joint_state_publisher_->trylock())
+  const auto joint_state_msg = realtime_joint_state_publisher_->trylock();
+  if (joint_state_msg)
   {
-    auto & joint_state_msg = realtime_joint_state_publisher_->msg_;
-
-    joint_state_msg.header.stamp = time;
+    joint_state_msg->header.stamp = time;
 
     // update joint state message and dynamic joint state message
     for (size_t i = 0; i < joint_names_.size(); ++i)
     {
-      joint_state_msg.position[i] =
-        get_value(name_if_value_mapping_, joint_names_[i], HW_IF_POSITION);
-      joint_state_msg.velocity[i] =
-        get_value(name_if_value_mapping_, joint_names_[i], HW_IF_VELOCITY);
-      joint_state_msg.effort[i] = get_value(name_if_value_mapping_, joint_names_[i], HW_IF_EFFORT);
+      if (joint_position_interface_indices_[i] < state_interfaces_.size())
+      {
+        joint_state_msg->position[i] = state_interfaces_[joint_position_interface_indices_[i]].get_value();
+      }
+      else
+      {
+        joint_state_msg->position[i] = kUninitializedValue;
+      }
+      if (joint_velocity_interface_indices_[i] < state_interfaces_.size())
+      {
+        joint_state_msg->velocity[i] = state_interfaces_[joint_velocity_interface_indices_[i]].get_value();
+      }
+      else
+      {
+        joint_state_msg->velocity[i] = kUninitializedValue;
+      }
+      if (joint_effort_interface_indices_[i] < state_interfaces_.size())
+      {
+        joint_state_msg->effort[i] = state_interfaces_[joint_effort_interface_indices_[i]].get_value();
+      }
+      else
+      {
+        joint_state_msg->effort[i] = kUninitializedValue;
+      }
     }
     realtime_joint_state_publisher_->unlockAndPublish();
   }
 
-  if (realtime_dynamic_joint_state_publisher_ && realtime_dynamic_joint_state_publisher_->trylock())
+  const auto dynamic_joint_state_msg = realtime_dynamic_joint_state_publisher_
+                                     ? realtime_dynamic_joint_state_publisher_->trylock() : nullptr;
+  if (dynamic_joint_state_msg)
   {
-    auto & dynamic_joint_state_msg = realtime_dynamic_joint_state_publisher_->msg_;
-    dynamic_joint_state_msg.header.stamp = time;
-    for (size_t joint_index = 0; joint_index < dynamic_joint_state_msg.joint_names.size();
+    dynamic_joint_state_msg->header.stamp = time;
+    for (size_t joint_index = 0; joint_index < dynamic_joint_state_msg->joint_names.size();
          ++joint_index)
     {
-      const auto & name = dynamic_joint_state_msg.joint_names[joint_index];
       for (size_t interface_index = 0;
            interface_index <
-           dynamic_joint_state_msg.interface_values[joint_index].interface_names.size();
+           dynamic_joint_state_msg->interface_values[joint_index].interface_names.size();
            ++interface_index)
       {
-        const auto & interface_name =
-          dynamic_joint_state_msg.interface_values[joint_index].interface_names[interface_index];
-        dynamic_joint_state_msg.interface_values[joint_index].values[interface_index] =
-          name_if_value_mapping_[name][interface_name];
+        if (dynamic_joint_state_interface_indices_[joint_index][interface_index] < state_interfaces_.size())
+        {
+          dynamic_joint_state_msg->interface_values[joint_index].values[interface_index] =
+            state_interfaces_[dynamic_joint_state_interface_indices_[joint_index][interface_index]].get_value();
+        }
+        else
+        {
+          dynamic_joint_state_msg->interface_values[joint_index].values[interface_index] = kUninitializedValue;
+        }
       }
     }
     realtime_dynamic_joint_state_publisher_->unlockAndPublish();
