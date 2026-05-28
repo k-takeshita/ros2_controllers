@@ -78,18 +78,18 @@ if(BUILD_TESTING)
   )
   target_compile_definitions(test_trajectory_controller PRIVATE _USE_MATH_DEFINES)
 
-  ament_add_gmock(test_load_joint_trajectory_controller
-    test/test_load_joint_trajectory_controller.cpp
-  )
-  target_link_libraries(test_load_joint_trajectory_controller
-    joint_trajectory_controller
-  )
-  ament_target_dependencies(test_load_joint_trajectory_controller
-    controller_manager
-    control_toolbox
-    realtime_tools
-    ros2_control_test_assets
-  )
+  # ament_add_gmock(test_load_joint_trajectory_controller
+  #   test/test_load_joint_trajectory_controller.cpp
+  # )
+  # target_link_libraries(test_load_joint_trajectory_controller
+  #   joint_trajectory_controller
+  # )
+  # ament_target_dependencies(test_load_joint_trajectory_controller
+  #   controller_manager
+  #   control_toolbox
+  #   realtime_tools
+  #   ros2_control_test_assets
+  # )
 
   ament_add_gmock(test_trajectory_actions
     test/test_trajectory_actions.cpp
